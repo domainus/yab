@@ -437,9 +437,6 @@ final class PageDownloadTests: XCTestCase {
     private func fileOpenedInWindow(_ button: String) async throws {
         for privately in [false, true] {
             let source = tab("download.window.\(privately)", privateMode: privately), view = try await ready(source)
-            // This suite checks the download handoff, not WebKit's gesture
-            // lifetime across fetch. Real popup gesture policy has its own tests.
-            view.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let history = try XCTUnwrap(pages.navigationState(for: source.id))
             var opened: YabPhone.Tab?, closed: [(Tab.ID, Tab.ID)] = [], asked: [DownloadAsk] = []
             var failures: [Tab.ID] = []

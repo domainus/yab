@@ -2238,8 +2238,10 @@ extension WebPool: WKNavigationDelegate {
         if let id = tabsByView[ObjectIdentifier(view)], let file = windowFiles.removeValue(forKey: id) {
             guard fileWindowOrigin(id, in: view)?.navigation === file.navigation,
                   download.originalRequest?.url == file.request,
-                  download.webView === view, download.originatingFrame.isMainFrame,
                   let source = live[file.opener],
+                  // WebKit attributes a popup response download to its opener webView on iOS.
+                  download.webView === source || download.webView === view,
+                  download.originatingFrame.isMainFrame,
                   source.configuration.websiteDataStore === view.configuration.websiteDataStore else {
                 download.cancel(nil)
                 if live[id] === view, activeNavigations[id] === file.navigation, committedURLs[id] == nil {
