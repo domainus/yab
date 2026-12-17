@@ -93,6 +93,10 @@ final class WebPool: NSObject {
     private var downloadConversions: [Tab.ID: DownloadConversion] = [:]
     private struct WindowFile {
         let opener: Tab.ID
+        let page: URL
+        let document: UUID?
+        let store: ObjectIdentifier
+        let privateSession: UUID?
         let request: URL
         var navigation: WKNavigation?
     }
@@ -2223,11 +2227,14 @@ extension WebPool: WKNavigationDelegate {
         return origin
     }
 
-    /// A file on the window's first navigation belongs to its opener.
+    /// A file on the window's first navigation belongs to the opener document that opened it.
     private func fileWindowOrigin(_ id: Tab.ID, in view: WKWebView) -> WindowFile? {
         guard live[id] === view, let file = firstWindowLoads[id],
               let navigation = file.navigation, activeNavigations[id] === navigation,
               popupOpeners[id] == file.opener, let source = live[file.opener],
+              documents[file.opener] == file.document,
+              ObjectIdentifier(source.configuration.websiteDataStore) == file.store,
+              (privateTabs.contains(file.opener) ? privateSession : nil) == file.privateSession,
               committedURLs[id] == nil,
               source.configuration.websiteDataStore === view.configuration.websiteDataStore,
               pageInteractionsEnabled, !appAway, UIApplication.shared.applicationState == .active else { return nil }
@@ -2250,7 +2257,7 @@ extension WebPool: WKNavigationDelegate {
                 }
                 return
             }
-            adopt(download, tab: file.opener, page: committedURLs[file.opener] ?? source.url)
+            adopt(download, tab: file.opener, page: file.page)
             // The empty window goes; the person is back on the page that sent the file.
             onCloseWindowFrom?(id, file.opener)
             forget(id)
@@ -2353,7 +2360,16 @@ extension WebPool: WKUIDelegate {
         // Use WebKit's opener configuration only after domain validation.
         let popup = makeView(for: tab, configuration: configuration)
         popupOpeners[tab.id] = source
-        if allowsDownloadOf(url) { firstWindowLoads[tab.id] = WindowFile(opener: source, request: url) }
+        if allowsDownloadOf(url), let page = committedURLs[source] ?? webView.url {
+            firstWindowLoads[tab.id] = WindowFile(
+                opener: source,
+                page: page,
+                document: documents[source],
+                store: ObjectIdentifier(webView.configuration.websiteDataStore),
+                privateSession: shy ? privateSession : nil,
+                request: url
+            )
+        }
         openedWindows[source] = (touches[source], ProcessInfo.processInfo.systemUptime)
         return popup
     }

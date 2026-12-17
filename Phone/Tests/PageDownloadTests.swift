@@ -470,6 +470,32 @@ final class PageDownloadTests: XCTestCase {
         }
     }
 
+    /// If the opener navigates to another site before a delayed popup response
+    /// arrives, the handoff is rejected so the new site's permission cannot apply.
+    func testDelayedPopupDownloadIsRejectedAfterOpenerNavigatesAway() async throws {
+        let source = tab("download.window.moved"), view = try await ready(source)
+        var opened: YabPhone.Tab?, asked: [DownloadAsk] = []
+        pages.onOpenWindowFrom = { url, opener, isPrivate in
+            XCTAssertEqual(url.host(), "localhost"); XCTAssertEqual(opener, source.id)
+            opened = self.tab("download.window.moved.popup", "/file", privateMode: isPrivate)
+            return opened
+        }
+        pages.onDownloadAsk = { asked.append($0); $1(true) }
+        site.holdFileHeaders()
+        try await click(view, "window-direct")
+        try await require({ opened != nil && self.site.requests.contains { $0.target == "/file" } }, "Popup did not request /file")
+        let other = URL(string: "http://localhost:\(site.port)/page")!
+        pages.load(source.id, other)
+        try await require({ view.url == other && !view.isLoading }, "Opener did not navigate to another site")
+        site.releaseFiles()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(asked.isEmpty, "the new site must not be asked or auto-allowed for the earlier popup")
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertTrue(pages.transfers.isEmpty)
+        if let window = opened { pages.forget(window.id) }
+        pages.forget(source.id)
+    }
+
     func testBackgroundWarmAndChildFrameCannotStartAFile() async throws {
         let selected = tab("download.front"), view = try await ready(selected)
         let background = tab("download.background", "/file")
@@ -543,8 +569,9 @@ private final class DownloadSite: @unchecked Sendable {
     private var stopped = false
     private var received: [Request] = []
     private var held: [(NWConnection,Data)] = []
-    private var holds = false, fails = false
+    private var holds = false, holdsHeaders = false, fails = false
     var requests: [Request] { queue.sync { received } }
+    var port: UInt16 { listener.port!.rawValue }
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }
     init() throws {
         let parameters = NWParameters.tcp; parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -573,10 +600,11 @@ private final class DownloadSite: @unchecked Sendable {
         }
     }
     func stop() { queue.sync { stopped = true; listener.cancel(); connections.values.forEach { $0.cancel() }; connections = [:]; held = [] } }
-    func holdFiles() { queue.sync { holds = true; fails = false } }
-    func failFiles() { queue.sync { fails = true; holds = false } }
-    func allowFiles() { queue.sync { fails = false; holds = false } }
-    func releaseFiles() { queue.sync { holds = false; let pending = held; held = []; for (connection, bytes) in pending { send(bytes, connection) } } }
+    func holdFiles() { queue.sync { holds = true; holdsHeaders = false; fails = false } }
+    func holdFileHeaders() { queue.sync { holdsHeaders = true; holds = false; fails = false } }
+    func failFiles() { queue.sync { fails = true; holds = false; holdsHeaders = false } }
+    func allowFiles() { queue.sync { fails = false; holds = false; holdsHeaders = false } }
+    func releaseFiles() { queue.sync { holds = false; holdsHeaders = false; let pending = held; held = []; for (connection, bytes) in pending { send(bytes, connection) } } }
     private func close(_ connection: NWConnection) { connections.removeValue(forKey: ObjectIdentifier(connection)); connection.cancel() }
     private func send(_ bytes: Data, _ connection: NWConnection) {
         connection.send(content: bytes, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in self?.close(connection) })
@@ -594,7 +622,9 @@ private final class DownloadSite: @unchecked Sendable {
             if target == "/file" {
                 let body = Self.bytes
                 let headers = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"Owned.txt\"\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
-                if self.holds {
+                if self.holdsHeaders {
+                    self.held.append((connection, headers + body))
+                } else if self.holds {
                     connection.send(content: headers + body.prefix(2), completion: .contentProcessed { _ in })
                     self.held.append((connection, Data(body.dropFirst(2))))
                 } else { self.send(headers + (self.fails ? Data(body.prefix(2)) : body), connection) }
